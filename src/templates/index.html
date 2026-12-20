@@ -154,7 +154,67 @@
     }
     .status-phase.SUCCESS { background: rgba(34, 197, 94, 0.15); color: var(--ok); }
     .status-phase.FAILED, .status-phase.ERROR { background: rgba(239, 68, 68, 0.15); color: var(--err); }
-    .status-phase.NEEDS_HUMAN_ACTION, .status-phase.BUSY { background: rgba(234, 179, 8, 0.15); color: var(--warn); }
+    .status-phase.NEEDS_HUMAN_ACTION, .status-phase.BUSY, .status-phase.WAITING_FOR_2FA, .status-phase.CANCELLED { background: rgba(234, 179, 8, 0.15); color: var(--warn); }
+    .fresh-card { margin-bottom: 20px; }
+    .fresh-card h2 { margin: 0 0 6px; font-size: 1.05rem; }
+    .fresh-card p { margin: 0 0 12px; color: var(--muted); font-size: 0.85rem; }
+    .form-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    input[type="email"], input[type="password"] {
+      width: 100%;
+      padding: 9px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #0a0d12;
+      color: var(--text);
+      font-size: 0.9rem;
+    }
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.84rem;
+      color: var(--muted);
+      margin-bottom: 12px;
+    }
+    .twofa-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 12px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid rgba(234, 179, 8, 0.45);
+      background: rgba(234, 179, 8, 0.10);
+      font-size: 0.88rem;
+    }
+    .twofa-actions { display: flex; gap: 8px; }
+    .btn-secondary {
+      border: 1px solid var(--border);
+      background: #21262d;
+      color: var(--text);
+      border-radius: 7px;
+      padding: 7px 12px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-ok {
+      border: none;
+      background: var(--ok);
+      color: #052e16;
+      border-radius: 7px;
+      padding: 7px 12px;
+      font-size: 0.84rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
     .status-msg {
       color: var(--text);
       font-size: 0.92rem;
@@ -230,10 +290,37 @@
       {% endfor %}
     </div>
 
+    <div class="card fresh-card">
+      <h2>Fresh Google Login (Website / 2FA Flow)</h2>
+      <p>
+        For accounts not yet saved in BlueStacks (also exposed as <code>POST /api/login</code>).
+        Passwords stay in RAM only for that run and are never saved or logged.
+      </p>
+      <div class="form-row">
+        <input type="email" id="fresh-email" placeholder="Google email (e.g. player@gmail.com)" autocomplete="off" />
+        <input type="password" id="fresh-password" placeholder="Password (optional — RAM only)" autocomplete="new-password" />
+      </div>
+      <label class="checkbox-row">
+        <input type="checkbox" id="fresh-remove-old" />
+        Remove existing Google accounts from BlueStacks first (may trigger Google 2FA / security alerts)
+      </label>
+      <button class="switch-btn" id="fresh-login-btn" onclick="triggerFreshLogin()">
+        Start Fresh Login
+      </button>
+    </div>
+
     <div class="card">
       <div class="status-bar">
         <span class="status-phase" id="status-phase">IDLE</span>
         <span class="status-msg" id="status-msg">Ready. Select an account to start a clean switch.</span>
+      </div>
+
+      <div class="twofa-bar" id="twofa-bar">
+        <span>Complete 2FA / verification in BlueStacks (or approve on your phone). Waiting automatically…</span>
+        <div class="twofa-actions">
+          <button class="btn-ok" onclick="sendControl('/api/continue')">2FA Done — Continue</button>
+          <button class="btn-secondary" onclick="sendControl('/api/cancel')">Cancel</button>
+        </div>
       </div>
 
       <div class="log-box" id="log-box">
@@ -258,12 +345,58 @@
     function setButtonsDisabled(disabled, activeId) {
       document.querySelectorAll("button.switch-btn").forEach((btn) => {
         btn.disabled = disabled;
-        if (disabled && btn.dataset.accountId === activeId) {
+        if (btn.id === "fresh-login-btn") {
+          btn.textContent = (disabled && activeId === "dynamic") ? "Logging in…" : "Start Fresh Login";
+        } else if (disabled && btn.dataset.accountId === activeId) {
           btn.textContent = "Switching…";
         } else {
           btn.textContent = "Switch / Login";
         }
       });
+    }
+
+    async function triggerFreshLogin() {
+      const emailEl = document.getElementById("fresh-email");
+      const passEl = document.getElementById("fresh-password");
+      const removeEl = document.getElementById("fresh-remove-old");
+      const email = emailEl.value.trim();
+      const password = passEl.value;
+      passEl.value = ""; // Immediately clear password from the DOM.
+      if (!email) {
+        alert("Please enter a Google email address.");
+        return;
+      }
+      setButtonsDisabled(true, "dynamic");
+      try {
+        const res = await fetch("/api/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email,
+            password: password || null,
+            remove_old_accounts: removeEl.checked
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          alert(data.error || "Could not start fresh login.");
+          setButtonsDisabled(false, null);
+        } else {
+          pollStatus();
+        }
+      } catch (err) {
+        alert("Failed to reach local server: " + err);
+        setButtonsDisabled(false, null);
+      }
+    }
+
+    async function sendControl(endpoint) {
+      try {
+        await fetch(endpoint, { method: "POST" });
+        pollStatus();
+      } catch (err) {
+        alert("Failed to send control request: " + err);
+      }
     }
 
     async function triggerSwitch(accountId) {
@@ -285,17 +418,54 @@
       }
     }
 
+    let wasRunning = false;
+
+    async function refreshAccounts() {
+      try {
+        const res = await fetch("/api/accounts");
+        const data = await res.json();
+        if (!data.accounts) return;
+        const grid = document.getElementById("accounts-grid");
+        grid.innerHTML = data.accounts
+          .map((acc) => {
+            const badge = acc.has_marker
+              ? '<span class="badge ready">Marker Ready</span>'
+              : '<span class="badge pending">Marker Pending</span>';
+            const id = escapeHtml(acc.id);
+            return (
+              `<div class="card">` +
+              `<div class="acc-header"><span class="acc-name">${escapeHtml(acc.label)}</span>${badge}</div>` +
+              `<div class="acc-email">${escapeHtml(acc.masked_email)} · ${escapeHtml(acc.provider)}</div>` +
+              `<button class="switch-btn" data-account-id="${id}" onclick="triggerSwitch('${id}')">Switch / Login</button>` +
+              `</div>`
+            );
+          })
+          .join("");
+      } catch (_err) {
+        // Ignore transient refresh errors
+      }
+    }
+
     async function pollStatus() {
       try {
         const res = await fetch("/api/status");
         const data = await res.json();
+
+        const isRunning = Boolean(data.running);
+        if (wasRunning && !isRunning) {
+          await refreshAccounts();
+        }
+        wasRunning = isRunning;
 
         const phaseEl = document.getElementById("status-phase");
         phaseEl.textContent = data.phase || "IDLE";
         phaseEl.className = "status-phase " + (data.phase || "IDLE");
         document.getElementById("status-msg").textContent = data.message || "";
 
-        setButtonsDisabled(Boolean(data.running), data.current_account_id);
+        setButtonsDisabled(isRunning, data.current_account_id);
+
+        const twofaBar = document.getElementById("twofa-bar");
+        twofaBar.style.display = data.waiting_for_2fa ? "flex" : "none";
 
         const logBox = document.getElementById("log-box");
         if (data.logs && data.logs.length > 0) {

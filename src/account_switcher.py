@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -11,10 +12,16 @@ from typing import Callable, List, Optional, Tuple
 import cv2
 import numpy as np
 
-from src.adb_client import AdbClient, AdbError
-from src.config import AccountConfig, AppConfig
+from src.adb_client import (
+    AdbClient,
+    AdbError,
+    find_input_field_center_in_xml,
+    find_text_center_in_xml,
+    is_google_2fa_or_verification,
+)
+from src.config import AccountConfig, AppConfig, save_account_if_missing
 from src.lock import LockBusyError, SwitcherLock
-from src.logger import mask_email
+from src.logger import mask_email, redact_text
 from src.screen_detector import MatchResult, ScreenDetector, ScreenState
 
 
@@ -22,6 +29,8 @@ class SwitchStatus(str, Enum):
     SUCCESS = "SUCCESS"
     FAILED = "FAILED"
     NEEDS_HUMAN_ACTION = "NEEDS_HUMAN_ACTION"
+    WAITING_FOR_2FA = "WAITING_FOR_2FA"
+    CANCELLED = "CANCELLED"
     BUSY = "BUSY"
 
 
@@ -68,6 +77,10 @@ class _HumanActionRequired(RuntimeError):
     """Internal control signal for verification/CAPTCHA/missing-account pauses."""
 
 
+class _CancelledError(RuntimeError):
+    """Internal control signal when the operator cancels a 2FA wait."""
+
+
 class AccountSwitcher:
     """State-machine orchestrator enforcing clean logout before every login."""
 
@@ -89,7 +102,12 @@ class AccountSwitcher:
         self._clock = clock
         self._sleep = sleep_fn or adb.wait_seconds
 
-    def switch_account(self, account_id: str) -> SwitchResult:
+    def switch_account(
+        self,
+        account_id: str,
+        continue_event: Optional[threading.Event] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> SwitchResult:
         started = self._clock()
         account = self.config.get_account(account_id)
         result = SwitchResult(
@@ -132,7 +150,12 @@ class AccountSwitcher:
                 result=result,
                 phase_name="LOGOUT",
                 max_attempts=max_attempts,
-                fn=lambda attempt: self._ensure_logged_out(result, attempt),
+                fn=lambda attempt: self._ensure_logged_out(
+                    result,
+                    attempt,
+                    continue_event=continue_event,
+                    cancel_event=cancel_event,
+                ),
             )
             if not logged_out:
                 if result.status != SwitchStatus.NEEDS_HUMAN_ACTION:
@@ -152,7 +175,13 @@ class AccountSwitcher:
                 result=result,
                 phase_name="LOGIN",
                 max_attempts=max_attempts,
-                fn=lambda attempt: self._login_and_verify(result, account, attempt),
+                fn=lambda attempt: self._login_and_verify(
+                    result,
+                    account,
+                    attempt,
+                    continue_event=continue_event,
+                    cancel_event=cancel_event,
+                ),
             )
             if not logged_in:
                 if result.status != SwitchStatus.NEEDS_HUMAN_ACTION:
@@ -174,6 +203,11 @@ class AccountSwitcher:
             )
             return result
 
+        except _CancelledError as exc:
+            result.status = SwitchStatus.CANCELLED
+            result.error = str(exc)
+            self._record(result, "CANCELLED", result.error, level=logging.WARNING)
+            return result
         except _HumanActionRequired as exc:
             result.status = SwitchStatus.NEEDS_HUMAN_ACTION
             result.error = str(exc)
@@ -188,6 +222,491 @@ class AccountSwitcher:
         finally:
             result.duration_sec = self._clock() - started
             lock.release()
+
+    def fresh_login(
+        self,
+        email: str,
+        password: Optional[str] = None,
+        remove_old_accounts: bool = False,
+        wait_for_2fa_timeout_sec: float = 300.0,
+        continue_event: Optional[threading.Event] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> SwitchResult:
+        """Dynamic login flow for accounts coming from a website/UI form.
+
+        - Always logs out of any active Free Fire session first.
+        - Optionally removes existing Google accounts from Android Settings.
+        - Opens Google Sign-In fresh (never bypasses 2FA/CAPTCHA).
+        - Keeps password strictly in RAM; never logs, stores, or screenshots it.
+        - Pauses at WAITING_FOR_2FA until Free Fire returns OR operator clicks Continue/Cancel.
+        """
+        started = self._clock()
+        clean_email = email.strip()
+        masked = mask_email(clean_email)
+        secrets = tuple(s for s in (clean_email, password) if s)
+
+        # Reuse matching local account metadata/marker if this email already exists in config.
+        matched_account = next(
+            (a for a in self.config.accounts if a.email.lower() == clean_email.lower()),
+            None,
+        )
+        label = matched_account.label if matched_account else masked
+        account_id = matched_account.id if matched_account else "dynamic"
+
+        result = SwitchResult(
+            status=SwitchStatus.FAILED,
+            account_id=account_id,
+            account_label=label,
+        )
+
+        lock = SwitcherLock(self.config.lock_file)
+        try:
+            lock.acquire()
+        except LockBusyError as exc:
+            result.status = SwitchStatus.BUSY
+            result.error = str(exc)
+            result.duration_sec = self._clock() - started
+            self._record(result, "BUSY", result.error, level=logging.WARNING)
+            return result
+
+        try:
+            self._record(
+                result,
+                "CONNECTING",
+                f"Starting fresh Google login for {masked} "
+                f"(remove_old_accounts={remove_old_accounts}).",
+            )
+            self.adb.ensure_connected()
+            self.adb.verify_resolution(
+                self.config.expected_width, self.config.expected_height
+            )
+
+            # Phase 1: Force clean Free Fire logout first (always!).
+            max_attempts = max(1, self.config.max_retries + 1)
+            logged_out = self._run_phase_with_retries(
+                result=result,
+                phase_name="LOGOUT",
+                max_attempts=max_attempts,
+                fn=lambda attempt: self._ensure_logged_out(result, attempt),
+            )
+            if not logged_out:
+                result.status = SwitchStatus.FAILED
+                if not result.error:
+                    result.error = "Failed to reach clean LOGIN screen before fresh login."
+                return result
+            result.logged_out_first = True
+            self._record(result, "LOGOUT_VERIFIED", "Verified game is on LOGIN screen.")
+
+            # Optional Phase 1b: Remove previously signed-in Google accounts from BlueStacks.
+            if remove_old_accounts:
+                self._record(
+                    result,
+                    "REMOVE_OLD_ACCOUNTS",
+                    "Removing existing Google accounts from BlueStacks Settings...",
+                )
+                removed = self.adb.remove_google_accounts()
+                self._record(
+                    result,
+                    "REMOVE_OLD_ACCOUNTS",
+                    f"Removed {removed} existing Google account(s); relaunching Free Fire.",
+                )
+                self.adb.launch_app(self.config.app_package)
+                self._sleep(4.0)
+
+            # Phase 2: Reach Google Sign-In screen (clean or via 'Add another account').
+            if not self._open_google_signin_flow(result):
+                result.status = SwitchStatus.FAILED
+                if not result.error:
+                    result.error = "Could not open Google Sign-In screen."
+                return result
+
+            # Phase 3: Handle fresh email/password entry & human-in-the-loop 2FA pause.
+            signed_in = self._complete_google_fresh_signin(
+                result=result,
+                email=clean_email,
+                password=password,
+                masked_email=masked,
+                wait_for_2fa_timeout_sec=wait_for_2fa_timeout_sec,
+                continue_event=continue_event,
+                cancel_event=cancel_event,
+            )
+            if not signed_in:
+                if result.status not in {
+                    SwitchStatus.CANCELLED,
+                    SwitchStatus.NEEDS_HUMAN_ACTION,
+                }:
+                    result.status = SwitchStatus.FAILED
+                return result
+
+            # Phase 4: Finish Free Fire login & confirm Lobby.
+            lobby_ok = self._enter_lobby_after_google(
+                result=result,
+                email=clean_email,
+                matched_account=matched_account,
+                wait_for_setup_timeout_sec=wait_for_2fa_timeout_sec,
+                continue_event=continue_event,
+                cancel_event=cancel_event,
+            )
+            if not lobby_ok:
+                result.status = SwitchStatus.FAILED
+                if not result.error:
+                    result.error = "Google login finished, but Free Fire Lobby was not reached."
+                return result
+
+            result.status = SwitchStatus.SUCCESS
+            self._record(
+                result,
+                "SUCCESS",
+                f"Fresh login succeeded for {masked} "
+                f"(verified_account={result.verified_account}).",
+            )
+            return result
+
+        except _CancelledError as exc:
+            result.status = SwitchStatus.CANCELLED
+            result.error = str(exc)
+            self._record(result, "CANCELLED", result.error, level=logging.WARNING)
+            return result
+        except _HumanActionRequired as exc:
+            result.status = SwitchStatus.NEEDS_HUMAN_ACTION
+            result.error = redact_text(str(exc), secrets)
+            self._record(result, "NEEDS_HUMAN_ACTION", result.error, level=logging.WARNING)
+            return result
+        except (AdbError, RuntimeError) as exc:
+            result.status = SwitchStatus.FAILED
+            result.error = redact_text(str(exc), secrets)
+            self._record(result, "ERROR", result.error, level=logging.ERROR)
+            return result
+        finally:
+            result.duration_sec = self._clock() - started
+            lock.release()
+
+    def _open_google_signin_flow(self, result: SwitchResult) -> bool:
+        deadline = self._clock() + self.config.action_timeout_sec
+        while self._clock() < deadline:
+            if not self.adb.is_app_running(self.config.app_package):
+                self.adb.launch_app(self.config.app_package)
+                self._sleep(4.0)
+                continue
+
+            fg = self.adb.get_foreground_package()
+            if fg == "com.google.android.gms":
+                return True
+            if fg == self.config.app_package and self.adb.get_app_window_mode(self.config.app_package) == "freeform":
+                self._ensure_fullscreen(result)
+                continue
+
+            screen, state, _ = self._capture_state()
+            if state == ScreenState.GOOGLE_PICKER:
+                return True
+            if state == ScreenState.LOGIN:
+                more_match = self.detector.match(screen, "login/more_btn.png", threshold=0.78)
+                target = more_match.center if more_match else (737, 640)
+                self._record(result, "OPEN_MORE", f"Tapping 'More' on LOGIN screen at {target}.")
+                self.adb.visible_tap(*target, hold_ms=200)
+                self._sleep(2.0)
+                continue
+            if state == ScreenState.LOGIN_MORE:
+                google_match = self.detector.match(screen, "login/google_btn.png", threshold=0.78)
+                target = google_match.center if google_match else (639, 345)
+                self._record(result, "TAP_GOOGLE", f"Tapping 'Sign in with Google' at {target}.")
+                self.adb.visible_tap(*target, hold_ms=200)
+                self._sleep(2.5)
+                continue
+            self._sleep(self.config.poll_interval_sec)
+        return False
+
+    def _complete_google_fresh_signin(
+        self,
+        result: SwitchResult,
+        email: str,
+        password: Optional[str],
+        masked_email: str,
+        wait_for_2fa_timeout_sec: float,
+        continue_event: Optional[threading.Event],
+        cancel_event: Optional[threading.Event],
+    ) -> bool:
+        """Handle Google account picker / fresh sign-in / optional password / 2FA pause."""
+        entered_email = False
+        entered_password = False
+        started_2fa_wait: Optional[float] = None
+        notified_2fa = False
+        deadline = self._clock() + max(self.config.action_timeout_sec, wait_for_2fa_timeout_sec)
+
+        while self._clock() < deadline:
+            if cancel_event is not None and cancel_event.is_set():
+                raise _CancelledError("Fresh login cancelled by operator.")
+
+            fg = self.adb.get_foreground_package()
+            # Auto-resume when Google finishes and returns to Free Fire!
+            if fg == self.config.app_package:
+                self._record(result, "GOOGLE_DONE", "Returned to Free Fire after Google Sign-In.")
+                return True
+
+            if continue_event is not None and continue_event.is_set():
+                continue_event.clear()
+                self._record(
+                    result,
+                    "CONTINUE_REQUESTED",
+                    "Operator clicked Continue; checking if Google Sign-In finished...",
+                )
+                self._sleep(1.5)
+                if self.adb.get_foreground_package() == self.config.app_package:
+                    return True
+                continue
+
+            try:
+                xml_text = self.adb.dump_ui_xml()
+            except AdbError:
+                self._sleep(self.config.poll_interval_sec)
+                continue
+
+            lowered_xml = xml_text.lower()
+
+            # 1. If 2FA / OTP / CAPTCHA / verification is detected -> pause cleanly (NEVER bypass!)
+            if is_google_2fa_or_verification(xml_text):
+                if not notified_2fa:
+                    started_2fa_wait = self._clock()
+                    notified_2fa = True
+                    self._record(
+                        result,
+                        "WAITING_FOR_2FA",
+                        "Google 2FA / verification detected. Please complete it in BlueStacks "
+                        "(or approve on your phone). Waiting automatically, or click "
+                        "'2FA Done — Continue'.",
+                        level=logging.WARNING,
+                    )
+                if started_2fa_wait and (self._clock() - started_2fa_wait) > wait_for_2fa_timeout_sec:
+                    raise _HumanActionRequired("Timed out waiting for 2FA completion.")
+                self._sleep(2.0)
+                continue
+
+            # 2. If already on the Google account picker:
+            if "choose an account" in lowered_xml and not entered_email:
+                # If this exact email is already present, pick it; otherwise tap "Add another account".
+                existing_pos = find_text_center_in_xml(xml_text, email)
+                if existing_pos is not None:
+                    self._record(
+                        result,
+                        "PICK_GOOGLE_ACCOUNT",
+                        f"Selecting {masked_email} at {existing_pos} in Google picker.",
+                    )
+                    self.adb.visible_tap(*existing_pos, hold_ms=350)
+                    entered_email = True
+                    self._sleep(4.0)
+                    continue
+                add_btn = find_text_center_in_xml(xml_text, "add another account")
+                if add_btn is not None:
+                    self._record(
+                        result,
+                        "ADD_GOOGLE_ACCOUNT",
+                        f"Tapping 'Add another account' at {add_btn}.",
+                    )
+                    self.adb.visible_tap(*add_btn, hold_ms=200)
+                    self._sleep(3.0)
+                    continue
+
+            # 3. Password screen (never log or screenshot password!)
+            if ("enter your password" in lowered_xml or "show password" in lowered_xml) and not entered_password:
+                if not password:
+                    if not notified_2fa:
+                        started_2fa_wait = self._clock()
+                        notified_2fa = True
+                        self._record(
+                            result,
+                            "WAITING_FOR_2FA",
+                            f"Password requested for {masked_email}. Please enter your password "
+                            "and complete any 2FA directly in BlueStacks.",
+                            level=logging.WARNING,
+                        )
+                    self._sleep(2.0)
+                    continue
+
+                field = find_input_field_center_in_xml(xml_text)
+                if field is not None:
+                    self.adb.tap(*field)
+                    self._sleep(0.5)
+                self._record(
+                    result,
+                    "ENTER_PASSWORD",
+                    f"Entering password in memory for {masked_email} (not logged/saved).",
+                )
+                self.adb.input_text(password)
+                self._sleep(0.5)
+                next_btn = find_text_center_in_xml(xml_text, "next", exact=True)
+                if next_btn is not None:
+                    self.adb.visible_tap(*next_btn, hold_ms=200)
+                else:
+                    self.adb.press_enter()
+                entered_password = True
+                self._sleep(3.0)
+                continue
+
+            # 4. Fresh email entry screen
+            if not entered_email and find_input_field_center_in_xml(xml_text) is not None:
+                field = find_input_field_center_in_xml(xml_text)
+                if field is not None:
+                    self.adb.tap(*field)
+                    self._sleep(0.5)
+                self._record(
+                    result,
+                    "ENTER_EMAIL",
+                    f"Entering email {masked_email} into Google Sign-In.",
+                )
+                self.adb.input_text(email)
+                self._sleep(0.5)
+                next_btn = find_text_center_in_xml(xml_text, "next", exact=True)
+                if next_btn is not None:
+                    self.adb.visible_tap(*next_btn, hold_ms=200)
+                else:
+                    self.adb.press_enter()
+                entered_email = True
+                self._sleep(3.0)
+                continue
+
+            # 5. Google "I agree" / Terms acceptance button after password & 2FA
+            agree_btn = find_text_center_in_xml(xml_text, "i agree", exact=True)
+            if agree_btn is not None:
+                self._record(result, "ACCEPT_TERMS", f"Tapping 'I agree' at {agree_btn}.")
+                self.adb.visible_tap(*agree_btn, hold_ms=200)
+                self._sleep(3.0)
+                continue
+
+            # If we already typed email/password and screen is unrecognized, wait for operator.
+            if entered_email and not notified_2fa:
+                started_2fa_wait = self._clock()
+                notified_2fa = True
+                self._record(
+                    result,
+                    "WAITING_FOR_2FA",
+                    "Waiting for Google Sign-In / 2FA to finish in BlueStacks...",
+                    level=logging.WARNING,
+                )
+            self._sleep(2.0)
+
+        raise _HumanActionRequired("Timed out waiting for Google Sign-In / 2FA completion.")
+
+    def _enter_lobby_after_google(
+        self,
+        result: SwitchResult,
+        matched_account: Optional[AccountConfig],
+        email: str = "",
+        wait_for_setup_timeout_sec: float = 300.0,
+        continue_event: Optional[threading.Event] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> bool:
+        deadline = self._clock() + max(self.config.action_timeout_sec, wait_for_setup_timeout_sec)
+        popup_taps = 0
+        unknown_streak = 0
+        waiting_for_setup = False
+        while self._clock() < deadline:
+            if cancel_event is not None and cancel_event.is_set():
+                raise _CancelledError("Fresh login cancelled by operator.")
+            if continue_event is not None and continue_event.is_set():
+                continue_event.clear()
+                unknown_streak = 0
+            if not self.adb.is_app_running(self.config.app_package):
+                self.adb.launch_app(self.config.app_package)
+                self._sleep(4.0)
+                continue
+            screen, state, match = self._capture_state()
+            if state == ScreenState.TAP_TO_BEGIN:
+                unknown_streak = 0
+                waiting_for_setup = False
+                self._record(result, "ENTER_LOBBY", "Tapping center to enter Lobby.")
+                self.adb.tap(*_CENTER_TAP)
+                self._sleep(4.0)
+                continue
+            if state == ScreenState.POPUP:
+                unknown_streak = 0
+                popup_taps += 1
+                if popup_taps > 10:
+                    result.error = "Too many popups after fresh login."
+                    return False
+                target = match.center if match else _CENTER_TAP
+                self._record(
+                    result,
+                    "DISMISS_POPUP",
+                    f"Dismissing post-login popup ({match.name if match else 'fallback'}).",
+                )
+                self.adb.tap(*target)
+                self._sleep(1.5)
+                continue
+            if state == ScreenState.LOBBY:
+                self._record(result, "LOBBY_REACHED", "Reached Free Fire Lobby.")
+                if matched_account is not None:
+                    verified = self._verify_active_account(result, matched_account, screen)
+                    if verified is False:
+                        result.error = (
+                            f"Active account in Lobby did not match '{matched_account.label}'."
+                        )
+                        return False
+                    result.verified_account = bool(verified)
+                elif email:
+                    # Auto-save newly logged-in Google account to local accounts.json (no password!).
+                    try:
+                        saved = save_account_if_missing(self.config.accounts_config_path, email)
+                        result.account_id = saved.id
+                        result.account_label = saved.label
+                        self._record(
+                            result,
+                            "ACCOUNT_SAVED",
+                            f"Saved new account '{saved.label}' ({mask_email(email)}) to local accounts.json.",
+                        )
+                        captured = self._capture_marker_from_lobby(saved, screen)
+                        if captured:
+                            self._record(
+                                result,
+                                "MARKER_CAPTURED",
+                                f"Captured nickname marker for '{saved.label}'.",
+                            )
+                            result.verified_account = True
+                        else:
+                            result.verified_account = False
+                    except Exception as exc:
+                        self._record(
+                            result,
+                            "ACCOUNT_SAVE_SKIPPED",
+                            f"Could not auto-save new account: {exc}",
+                            level=logging.WARNING,
+                        )
+                        result.verified_account = False
+                else:
+                    result.verified_account = False
+                return True
+            unknown_streak += 1
+            if unknown_streak >= 6 and not waiting_for_setup:
+                waiting_for_setup = True
+                self._record(
+                    result,
+                    "WAITING_FOR_2FA",
+                    "New Free Fire account setup (nickname/tutorial) detected or still loading. "
+                    "Please finish it in BlueStacks — waiting automatically until Lobby opens.",
+                    level=logging.WARNING,
+                )
+            self._sleep(self.config.poll_interval_sec)
+        return False
+
+    def _capture_marker_from_lobby(
+        self, account: AccountConfig, lobby_screen: np.ndarray
+    ) -> bool:
+        """Briefly open Settings to crop the nickname marker PNG for a newly added account."""
+        gear = self.detector.match(lobby_screen, "lobby/settings_icon.png", threshold=0.80)
+        self.adb.visible_tap(*(gear.center if gear else (1208, 30)), hold_ms=200)
+        self._sleep(1.5)
+        settings_screen = self.adb.screenshot()
+        state, _ = self.detector.detect_state(
+            settings_screen, self.adb.get_foreground_package()
+        )
+        if state != ScreenState.SETTINGS:
+            return False
+        marker = settings_screen[652:684, 22:118]
+        out_dir = self.config.project_root / "config" / "markers"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        cv2.imwrite(str(out_dir / f"{account.id}_settings.png"), marker)
+        self.adb.tap(*_SETTINGS_CLOSE_X)
+        self._sleep(1.0)
+        return True
 
     def _run_phase_with_retries(
         self,
@@ -206,7 +725,7 @@ class AccountSwitcher:
             try:
                 if fn(attempt):
                     return True
-            except _HumanActionRequired:
+            except (_HumanActionRequired, _CancelledError):
                 raise
             except AdbError as exc:
                 result.error = str(exc)
@@ -280,15 +799,30 @@ class AccountSwitcher:
         state, match = self.detector.detect_state(screen, fg)
         return screen, state, match
 
-    def _ensure_logged_out(self, result: SwitchResult, attempt: int) -> bool:
+    def _ensure_logged_out(
+        self,
+        result: SwitchResult,
+        attempt: int,
+        continue_event: Optional[threading.Event] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> bool:
         if attempt > 1:
             self._sleep(2.0)
 
-        deadline = self._clock() + self.config.action_timeout_sec
+        interactive = continue_event is not None or cancel_event is not None
+        deadline = self._clock() + (300.0 if interactive else self.config.action_timeout_sec)
         unknown_streak = 0
         popup_taps = 0
+        just_tapped_logout = False
+        paused_for_human = False
 
         while self._clock() < deadline:
+            if cancel_event is not None and cancel_event.is_set():
+                raise _CancelledError("Cancelled by operator while waiting on unknown screen.")
+            if continue_event is not None and continue_event.is_set():
+                continue_event.clear()
+                unknown_streak = 0
+                paused_for_human = False
             if not self.adb.is_app_running(self.config.app_package):
                 self._record(result, "LAUNCHING", "Free Fire is closed; launching app...")
                 self.adb.launch_app(self.config.app_package)
@@ -324,6 +858,7 @@ class AccountSwitcher:
                 continue
 
             if state == ScreenState.TAP_TO_BEGIN:
+                just_tapped_logout = False
                 target = match.center if match else (86, 669)
                 self._record(
                     result,
@@ -335,6 +870,7 @@ class AccountSwitcher:
                 continue
 
             if state == ScreenState.LOGOUT_CONFIRM:
+                just_tapped_logout = False
                 target = match.center if match else (634, 465)
                 self._record(result, "LOGOUT_CONFIRM", f"Confirming LOG OUT dialog at {target}.")
                 self.adb.visible_tap(*target, hold_ms=200)
@@ -345,10 +881,12 @@ class AccountSwitcher:
                 target = match.center if match else (151, 666)
                 self._record(result, "SETTINGS_LOGOUT", f"Tapping logout icon in Settings at {target}.")
                 self.adb.visible_tap(*target, hold_ms=200)
-                self._sleep(1.5)
+                just_tapped_logout = True
+                self._sleep(2.0)
                 continue
 
             if state == ScreenState.LOBBY:
+                just_tapped_logout = False
                 target = match.center if match else (1208, 30)
                 self._record(result, "OPEN_SETTINGS", f"Opening Settings to log out at {target}.")
                 self.adb.visible_tap(*target, hold_ms=200)
@@ -356,6 +894,11 @@ class AccountSwitcher:
                 continue
 
             if state == ScreenState.POPUP:
+                # Don't accidentally click the X on the LOG OUT confirm dialog while it animates in.
+                if just_tapped_logout:
+                    just_tapped_logout = False
+                    self._sleep(1.0)
+                    continue
                 popup_taps += 1
                 if popup_taps > 8:
                     self._record(
@@ -379,7 +922,18 @@ class AccountSwitcher:
                 )
 
             unknown_streak += 1
-            if unknown_streak >= 16:
+            if interactive and unknown_streak >= 8:
+                if not paused_for_human:
+                    paused_for_human = True
+                    self._record(
+                        result,
+                        "WAITING_FOR_2FA",
+                        "Unrecognized screen during logout. Please handle it in BlueStacks — "
+                        "automation will auto-resume when a known screen appears, or click Continue/Cancel.",
+                        level=logging.WARNING,
+                    )
+                self._sleep(1.5)
+            elif unknown_streak >= 16:
                 self._record(
                     result,
                     "UNKNOWN_RECOVERY",
@@ -395,21 +949,36 @@ class AccountSwitcher:
         return False
 
     def _login_and_verify(
-        self, result: SwitchResult, account: AccountConfig, attempt: int
+        self,
+        result: SwitchResult,
+        account: AccountConfig,
+        attempt: int,
+        continue_event: Optional[threading.Event] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> bool:
         if attempt > 1:
             # Safety guarantee: even on login retries, make sure we are logged out first.
-            if not self._ensure_logged_out(result, attempt):
+            if not self._ensure_logged_out(
+                result, attempt, continue_event=continue_event, cancel_event=cancel_event
+            ):
                 return False
 
-        deadline = self._clock() + self.config.action_timeout_sec
+        interactive = continue_event is not None or cancel_event is not None
+        deadline = self._clock() + (300.0 if interactive else self.config.action_timeout_sec)
         picked_account = False
         tapped_begin = False
         popup_taps = 0
         unknown_streak = 0
         post_pick_login_streak = 0
+        paused_for_human = False
 
         while self._clock() < deadline:
+            if cancel_event is not None and cancel_event.is_set():
+                raise _CancelledError("Cancelled by operator while waiting on unknown screen.")
+            if continue_event is not None and continue_event.is_set():
+                continue_event.clear()
+                unknown_streak = 0
+                paused_for_human = False
             if not self.adb.is_app_running(self.config.app_package):
                 self._record(result, "CRASH_RECOVERY", "Free Fire closed mid-login; relaunching.")
                 self.adb.launch_app(self.config.app_package)
@@ -537,6 +1106,18 @@ class AccountSwitcher:
                 )
 
             unknown_streak += 1
+            if interactive and unknown_streak >= 8:
+                if not paused_for_human:
+                    paused_for_human = True
+                    self._record(
+                        result,
+                        "WAITING_FOR_2FA",
+                        "Unrecognized screen during login. Please handle it in BlueStacks — "
+                        "automation will auto-resume when a known screen appears, or click Continue/Cancel.",
+                        level=logging.WARNING,
+                    )
+                self._sleep(1.5)
+                continue
             if tapped_begin and unknown_streak >= 10:
                 result.error = "Game stayed on unrecognized screen after Tap to Begin."
                 return False

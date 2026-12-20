@@ -7,7 +7,7 @@ Run with:
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
-**Result:** `21 passed in 0.96s`
+**Result:** `30 passed`
 
 | Area | Test Case | Status |
 | --- | --- | --- |
@@ -23,6 +23,15 @@ Run with:
 | State Machine | Interrupted on pre-lobby (`G LOG OUT`) + stacked popups → recovers → `SUCCESS` | PASSED |
 | State Machine | Game closed/crashed → launches app → completes switch → `SUCCESS` | PASSED |
 | State Machine | Freeform floating window → opens window menu → taps **Full screen** → `SUCCESS` | PASSED |
+| Fresh Login & 2FA | Android `input text` escaping for spaces and shell characters | PASSED |
+| Fresh Login & 2FA | EditText / email / 2FA keyword XML detection helpers | PASSED |
+| Fresh Login & 2FA | Logout first → optional remove old Google accounts → email + RAM-only password → `WAITING_FOR_2FA` → auto-resume → Lobby `SUCCESS` (zero password/email leak) | PASSED |
+| Fresh Login & 2FA | Operator cancels during `WAITING_FOR_2FA` → returns `CANCELLED` | PASSED |
+| Fresh Login & 2FA | Brand-new Free Fire account nickname/tutorial setup → waits until Lobby → `SUCCESS` | PASSED |
+| Fresh Login & 2FA | Auto-save newly logged-in account avoids duplicates and stores zero passwords | PASSED |
+| Fresh Login & 2FA | Interactive switch pauses cleanly on unknown screens and auto-resumes | PASSED |
+| Fresh Login & 2FA | Scrolling lookup finds Google accounts below Android 16 `Preferred service` | PASSED |
+| Fresh Login & 2FA | `POST /api/login` validation (`400`), password redaction, `/api/continue`, `/api/cancel` | PASSED |
 | State Machine | Repeated logout failure → stops after `MAX_RETRIES` → `FAILED` | PASSED |
 | State Machine | Missing Google account → pauses with `NEEDS_HUMAN_ACTION` | PASSED |
 | State Machine | Nickname marker mismatch → retries and returns `FAILED` | PASSED |

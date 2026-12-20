@@ -132,6 +132,72 @@ def load_accounts(accounts_path: Path) -> List[AccountConfig]:
     return accounts
 
 
+def save_account_if_missing(
+    accounts_path: Path,
+    email: str,
+    label: str = "",
+    nickname: str = "",
+) -> AccountConfig:
+    """Append a Google account to local accounts.json if not already listed.
+
+    Never stores passwords — only metadata (id, label, provider, email, nickname, uid).
+    """
+    clean_email = email.strip()
+    if not clean_email or "@" not in clean_email:
+        raise ConfigError(f"Invalid email address: {email!r}")
+
+    if accounts_path.exists():
+        data = json.loads(accounts_path.read_text(encoding="utf-8"))
+        raw_accounts = data.get("accounts")
+        if not isinstance(raw_accounts, list):
+            raw_accounts = []
+    else:
+        data = {"accounts": []}
+        raw_accounts = []
+
+    for item in raw_accounts:
+        if str(item.get("email", "")).strip().lower() == clean_email.lower():
+            return AccountConfig(
+                id=str(item.get("id", "")).strip(),
+                label=str(item.get("label", "")).strip() or clean_email,
+                provider=str(item.get("provider", "google")).strip().lower(),
+                email=clean_email,
+                nickname=str(item.get("nickname", "")).strip(),
+                uid=str(item.get("uid", "")).strip(),
+            )
+
+    existing_ids = {str(item.get("id", "")).strip() for item in raw_accounts}
+    next_num = len(raw_accounts) + 1
+    while f"account_{next_num}" in existing_ids:
+        next_num += 1
+    new_id = f"account_{next_num}"
+    # Use a safe short fallback label if caller didn't supply one (avoids leaking full email).
+    local = clean_email.split("@", 1)[0]
+    display_label = label.strip() or f"Account {next_num} ({local[-2:]})"
+
+    new_entry = {
+        "id": new_id,
+        "label": display_label,
+        "provider": "google",
+        "email": clean_email,
+        "nickname": nickname.strip(),
+        "uid": "",
+    }
+    raw_accounts.append(new_entry)
+    data["accounts"] = raw_accounts
+    accounts_path.parent.mkdir(parents=True, exist_ok=True)
+    accounts_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    return AccountConfig(
+        id=new_id,
+        label=display_label,
+        provider="google",
+        email=clean_email,
+        nickname=nickname.strip(),
+        uid="",
+    )
+
+
 def load_config(project_root: Path | None = None, load_env: bool = True) -> AppConfig:
     root = project_root or Path(__file__).resolve().parent.parent
     if load_env:

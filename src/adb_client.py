@@ -163,6 +163,112 @@ class AdbClient:
         """Toggle Android's built-in 'Show taps' visual dot on screen."""
         self.shell("settings", "put", "system", "show_touches", "1" if enabled else "0")
 
+    def input_text(self, text: str) -> None:
+        """Type text into the focused Android input field safely (never logs text)."""
+        escaped = escape_android_input_text(text)
+        # Do not include raw text in any raised AdbError message.
+        cmd = [self.adb_path, "-s", self.serial, "shell", "input", "text", escaped]
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=self.command_timeout,
+                check=False,
+            )
+        except FileNotFoundError as exc:
+            raise AdbError(f"ADB executable not found: {self.adb_path}") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise AdbError("ADB input_text command timed out.") from exc
+        if proc.returncode != 0:
+            raise AdbError(f"ADB input_text failed with exit code {proc.returncode}.")
+
+    def press_enter(self) -> None:
+        self.shell("input", "keyevent", "66")
+
+    def open_accounts_settings(self) -> None:
+        """Open Android's Accounts settings page (native UI)."""
+        self.shell("am", "start", "-a", "android.settings.SYNC_SETTINGS", timeout=15.0)
+
+    def remove_google_accounts(self, max_removals: int = 8) -> int:
+        """Remove signed-in Google accounts via Android Settings UI XML.
+
+        Handles Android 16 (BlueStacks Polaris) floating Settings windows where
+        accounts sit below 'Preferred service' and require scrolling.
+        Returns the number of accounts removed. Safe no-op if none exist.
+        """
+        self.open_accounts_settings()
+        self.wait_seconds(2.0)
+        removed = 0
+
+        for _ in range(max_removals):
+            account_pos = self._find_email_with_scroll(max_scrolls=4)
+            if account_pos is None:
+                break
+            self.visible_tap(*account_pos, hold_ms=200)
+            self.wait_seconds(1.5)
+
+            remove_btn = self._find_text_with_scroll("remove account", max_scrolls=3)
+            if remove_btn is None:
+                self.press_back()
+                self.wait_seconds(1.0)
+                break
+            self.visible_tap(*remove_btn, hold_ms=200)
+            self.wait_seconds(1.2)
+
+            try:
+                confirm_xml = self.dump_ui_xml()
+            except AdbError:
+                break
+            confirm_btn = (
+                find_text_center_in_xml(confirm_xml, "remove account")
+                or find_text_center_in_xml(confirm_xml, "ok", exact=True)
+            )
+            if confirm_btn is not None:
+                self.visible_tap(*confirm_btn, hold_ms=200)
+                self.wait_seconds(2.0)
+                removed += 1
+            else:
+                self.press_back()
+                self.wait_seconds(1.0)
+                break
+
+        self.press_home()
+        self.wait_seconds(1.0)
+        return removed
+
+    def _find_email_with_scroll(self, max_scrolls: int = 4) -> Optional[Tuple[int, int]]:
+        """Look for a Google email row, scrolling inside Settings if below the fold."""
+        for attempt in range(max_scrolls + 1):
+            try:
+                xml_text = self.dump_ui_xml()
+            except AdbError:
+                return None
+            pos = find_first_email_node_center(xml_text)
+            if pos is not None:
+                return pos
+            if attempt < max_scrolls:
+                self.swipe(640, 480, 640, 220, 350)
+                self.wait_seconds(0.8)
+        return None
+
+    def _find_text_with_scroll(
+        self, target_text: str, max_scrolls: int = 3
+    ) -> Optional[Tuple[int, int]]:
+        """Look for a button label, scrolling down inside Settings if needed."""
+        for attempt in range(max_scrolls + 1):
+            try:
+                xml_text = self.dump_ui_xml()
+            except AdbError:
+                return None
+            pos = find_text_center_in_xml(xml_text, target_text)
+            if pos is not None:
+                return pos
+            if attempt < max_scrolls:
+                self.swipe(640, 480, 640, 240, 350)
+                self.wait_seconds(0.8)
+        return None
+
     def swipe(
         self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300
     ) -> None:
@@ -226,6 +332,73 @@ class AdbClient:
 
     def wait_seconds(self, seconds: float) -> None:
         time.sleep(max(0.0, seconds))
+
+
+def escape_android_input_text(text: str) -> str:
+    """Escape characters for Android's `input text` shell command."""
+    result_chars: list[str] = []
+    special = set(r"""\&;|()<>"'`$!*?[]{}~#""")
+    for ch in text:
+        if ch == " ":
+            result_chars.append("%s")
+        elif ch in special:
+            result_chars.append(f"\\{ch}")
+        else:
+            result_chars.append(ch)
+    return "".join(result_chars)
+
+
+def find_input_field_center_in_xml(xml_text: str) -> Optional[Tuple[int, int]]:
+    """Return the center (x, y) of the first enabled EditText node in UI XML."""
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError as exc:
+        raise AdbError(f"Could not parse UI dump XML: {exc}") from exc
+    for node in root.iter("node"):
+        cls = (node.attrib.get("class") or "").lower()
+        enabled = (node.attrib.get("enabled") or "true").lower() == "true"
+        if enabled and ("edittext" in cls):
+            match = _BOUNDS_RE.search(node.attrib.get("bounds", ""))
+            if match:
+                x1, y1, x2, y2 = map(int, match.groups())
+                return ((x1 + x2) // 2, (y1 + y2) // 2)
+    return None
+
+
+def find_first_email_node_center(xml_text: str) -> Optional[Tuple[int, int]]:
+    """Return the center (x, y) of the first node containing an '@' email string."""
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError as exc:
+        raise AdbError(f"Could not parse UI dump XML: {exc}") from exc
+    for node in root.iter("node"):
+        text = (node.attrib.get("text") or "").strip()
+        if "@" in text and "." in text and " " not in text:
+            match = _BOUNDS_RE.search(node.attrib.get("bounds", ""))
+            if match:
+                x1, y1, x2, y2 = map(int, match.groups())
+                return ((x1 + x2) // 2, (y1 + y2) // 2)
+    return None
+
+
+def is_google_2fa_or_verification(xml_text: str) -> bool:
+    """Detect common Google 2FA, OTP, CAPTCHA, or security verification screens."""
+    lowered = xml_text.lower()
+    keywords = (
+        "2-step verification",
+        "verify it's you",
+        "verify it\u2019s you",
+        "enter the code",
+        "verification code",
+        "check your",
+        "tap yes",
+        "google authenticator",
+        "get a verification code",
+        "captcha",
+        "confirm your recovery",
+        "i'm not a robot",
+    )
+    return any(word in lowered for word in keywords)
 
 
 def find_text_center_in_xml(
