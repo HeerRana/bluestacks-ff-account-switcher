@@ -58,6 +58,9 @@ class FakeAdb:
         _, fg = self._peek_state()
         return fg
 
+    def get_app_window_mode(self, package: str) -> str | None:
+        return getattr(self, "window_mode", "fullscreen")
+
     def launch_app(self, package: str) -> None:
         self.launches += 1
         self.running = True
@@ -389,6 +392,47 @@ def test_open_more_never_clicks_facebook_button(tmp_path: Path) -> None:
     assert res.status == SwitchStatus.SUCCESS
     assert (737, 640) in adb.taps
     assert (640, 549) not in adb.taps
+
+
+def test_freeform_window_auto_switches_to_fullscreen(tmp_path: Path) -> None:
+    """When BlueStacks Polaris launches Free Fire in mode=freeform,
+    switcher opens the window menu and taps 'Full screen' automatically."""
+
+    class _FullscreenDetector(FakeDetector):
+        def match(self, screen: np.ndarray, relative_path: str, threshold=None, roi=None):
+            if relative_path == "system/maximize_btn.png":
+                return MatchResult(
+                    name=relative_path, score=0.99, center=(1027, 122), box=(1012, 108, 30, 30)
+                )
+            if relative_path == "system/fullscreen_option.png":
+                # Simulate Android switching to fullscreen right after menu click
+                self.adb.window_mode = "fullscreen"
+                return MatchResult(
+                    name=relative_path, score=0.99, center=(1015, 198), box=(940, 180, 150, 36)
+                )
+            return super().match(screen, relative_path, threshold=threshold, roi=roi)
+
+    adb = FakeAdb(
+        states=[
+            (ScreenState.LOGIN, "com.garena.game.ffi"),
+            (ScreenState.LOGIN, "com.garena.game.ffi"),
+            (ScreenState.LOGIN, "com.garena.game.ffi"),
+            (ScreenState.LOGIN, "com.garena.game.ffi"),
+            (ScreenState.LOGIN_MORE, "com.garena.game.ffi"),
+            (ScreenState.GOOGLE_PICKER, "com.google.android.gms"),
+            (ScreenState.TAP_TO_BEGIN, "com.garena.game.ffi"),
+            (ScreenState.LOBBY, "com.garena.game.ffi"),
+        ],
+        xml_coords={"a1@example.com": (500, 350)},
+    )
+    adb.window_mode = "freeform"
+    switcher = _build_switcher(tmp_path, adb)
+    switcher.detector = _FullscreenDetector(adb)
+    res = switcher.switch_account("account_1")
+    assert res.status == SwitchStatus.SUCCESS
+    assert (1027, 122) in adb.taps
+    assert (1015, 198) in adb.taps
+    assert any("FULLSCREEN_VERIFIED" in s for s in res.steps)
 
 
 def test_lock_busy_returns_busy_status(tmp_path: Path) -> None:

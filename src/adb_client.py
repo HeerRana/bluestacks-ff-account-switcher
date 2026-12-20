@@ -17,6 +17,7 @@ class AdbError(RuntimeError):
 _WM_SIZE_RE = re.compile(r"(?:Override|Physical) size:\s*(\d+)x(\d+)")
 _BOUNDS_RE = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
 _FOCUS_RE = re.compile(r"([A-Za-z0-9_.]+)/[A-Za-z0-9_.$]+")
+_TASK_MODE_RE = re.compile(r"Task\{[^}]*mode=(\w+)")
 
 
 class AdbClient:
@@ -123,6 +124,16 @@ class AdbClient:
                 match = _FOCUS_RE.search(line)
                 if match:
                     return match.group(1)
+        return None
+
+    def get_app_window_mode(self, package: str) -> Optional[str]:
+        """Return Android task windowing mode ('fullscreen', 'freeform', etc.) for package."""
+        output = self.shell("dumpsys", "activity", "activities", timeout=10.0, check=False)
+        for line in output.splitlines():
+            if "Task{" in line and package in line:
+                match = _TASK_MODE_RE.search(line)
+                if match:
+                    return match.group(1).lower()
         return None
 
     def launch_app(self, package: str) -> None:

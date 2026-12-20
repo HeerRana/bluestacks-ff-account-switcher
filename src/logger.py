@@ -20,6 +20,9 @@ def mask_email(email: str) -> str:
     if "@" not in email:
         return "***"
     local, domain = email.split("@", 1)
+    # Leave already-masked emails untouched so log filters don't double-redact them.
+    if "***" in local:
+        return f"{local}@{domain}"
     if len(local) >= 5:
         return f"{local[:2]}***{local[-2:]}@{domain}"
     if len(local) <= 2:
@@ -29,7 +32,9 @@ def mask_email(email: str) -> str:
 
 def redact_text(text: str, extra_secrets: Iterable[str] = ()) -> str:
     """Mask email addresses and any explicitly supplied sensitive strings."""
-    redacted = _EMAIL_PATTERN.sub(
+    # Match optional '*' inside local part so already-masked addresses stay intact.
+    redacted = re.sub(
+        r"\b([A-Za-z0-9._%+-])([A-Za-z0-9._%+*-]*)(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b",
         lambda m: mask_email(f"{m.group(1)}{m.group(2)}{m.group(3)}"),
         text,
     )

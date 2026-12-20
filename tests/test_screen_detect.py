@@ -70,6 +70,8 @@ def test_real_templates_directory_loads() -> None:
         "lobby/settings_icon.png",
         "settings/logout_btn.png",
         "settings/logout_confirm_ok.png",
+        "system/maximize_btn.png",
+        "system/fullscreen_option.png",
     ):
         assert det.load_template(rel) is not None, f"Missing template: {rel}"
 

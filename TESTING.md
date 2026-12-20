@@ -7,7 +7,7 @@ Run with:
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
-**Result:** `20 passed in 1.98s`
+**Result:** `21 passed in 0.96s`
 
 | Area | Test Case | Status |
 | --- | --- | --- |
@@ -15,13 +15,14 @@ Run with:
 | Screen Detection | Chrome (`com.android.chrome`) is NOT mistaken for Google picker | PASSED |
 | Screen Detection | Priority order prefers `SETTINGS` over `POPUP` | PASSED |
 | Screen Detection | Blank/unrecognized screen returns `UNKNOWN` | PASSED |
-| Screen Detection | All real `1280×720` templates load cleanly | PASSED |
+| Screen Detection | All real `1280×720` templates load cleanly (including `system/` fullscreen menu templates) | PASSED |
 | Screen Detection | XML parser finds exact email node center (case-insensitive) | PASSED |
 | State Machine | Other account logged in → logout → verify → login → verify → `SUCCESS` | PASSED |
 | State Machine | Same account logged in → **still logs out first** → verify → login → `SUCCESS` | PASSED |
 | State Machine | Expired session / already on `LOGIN` screen → clean login → `SUCCESS` | PASSED |
 | State Machine | Interrupted on pre-lobby (`G LOG OUT`) + stacked popups → recovers → `SUCCESS` | PASSED |
 | State Machine | Game closed/crashed → launches app → completes switch → `SUCCESS` | PASSED |
+| State Machine | Freeform floating window → opens window menu → taps **Full screen** → `SUCCESS` | PASSED |
 | State Machine | Repeated logout failure → stops after `MAX_RETRIES` → `FAILED` | PASSED |
 | State Machine | Missing Google account → pauses with `NEEDS_HUMAN_ACTION` | PASSED |
 | State Machine | Nickname marker mismatch → retries and returns `FAILED` | PASSED |

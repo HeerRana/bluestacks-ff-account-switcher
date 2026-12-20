@@ -11,7 +11,9 @@ Built with Python 3.11, ADB, OpenCV template matching, native Android UI XML mat
 ## Features
 
 - **Manual button UI** at `http://127.0.0.1:5000` (one button per account, live status phase, scrolling log feed, and JSON result viewer)
+- **Auto-launch & auto-fullscreen** — launches Free Fire if closed/in background, and if BlueStacks Polaris opens it in a floating `mode=freeform` window, automatically opens the window menu and selects **Full screen**
 - **Strict clean logout first** across Lobby, Settings, Logout confirmation, pre-lobby `G LOG OUT`, and interrupted `More` / Google picker states
+- **Visible taps** — uses short stationary presses (`visible_tap`) paired with Android's `show_touches=1` so the tap dot and Google picker highlight ripple are clearly visible
 - **Zero stored passwords** — uses Google accounts already signed into BlueStacks Android Settings and picks the exact email from Android's native account picker XML
 - **Privacy by design** — emails are masked in the web UI and logs (`al***@gmail.com`); real account configs and nickname markers are git-ignored
 - **Identity verification** — checks each account's local Settings nickname marker PNG after reaching the Lobby

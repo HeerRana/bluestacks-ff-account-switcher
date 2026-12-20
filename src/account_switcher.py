@@ -227,6 +227,50 @@ class AccountSwitcher:
                 self._restart_game()
         return False
 
+    def _ensure_fullscreen(self, result: SwitchResult) -> bool:
+        """If Free Fire is running in a freeform floating window (BlueStacks Polaris),
+        open the window-mode menu and select 'Full screen' automatically."""
+        mode = self.adb.get_app_window_mode(self.config.app_package)
+        if mode != "freeform":
+            return True
+
+        screen = self.adb.screenshot()
+        menu_btn = self.detector.match(screen, "system/maximize_btn.png", threshold=0.78)
+        if menu_btn is None:
+            # Already fullscreen or button obscured (e.g. during animation); don't tap blindly.
+            return False
+
+        self._record(
+            result,
+            "AUTO_FULLSCREEN",
+            f"Free Fire is windowed (mode=freeform); opening window menu at {menu_btn.center}.",
+        )
+        self.adb.visible_tap(*menu_btn.center, hold_ms=200)
+        self._sleep(1.0)
+
+        menu_screen = self.adb.screenshot()
+        full_opt = self.detector.match(
+            menu_screen, "system/fullscreen_option.png", threshold=0.78
+        )
+        if full_opt is None:
+            self.adb.press_back()
+            self._sleep(0.5)
+            return False
+
+        self._record(
+            result,
+            "AUTO_FULLSCREEN",
+            f"Selecting 'Full screen' at {full_opt.center}.",
+        )
+        self.adb.visible_tap(*full_opt.center, hold_ms=200)
+        self._sleep(2.0)
+
+        new_mode = self.adb.get_app_window_mode(self.config.app_package)
+        if new_mode == "fullscreen":
+            self._record(result, "FULLSCREEN_VERIFIED", "Free Fire is now in true fullscreen.")
+            return True
+        return False
+
     def _capture_state(self) -> Tuple[np.ndarray, ScreenState, Optional[MatchResult]]:
         if not self.adb.is_app_running(self.config.app_package):
             self.adb.launch_app(self.config.app_package)
@@ -248,7 +292,20 @@ class AccountSwitcher:
             if not self.adb.is_app_running(self.config.app_package):
                 self._record(result, "LAUNCHING", "Free Fire is closed; launching app...")
                 self.adb.launch_app(self.config.app_package)
+                self._sleep(5.0)
+                continue
+
+            fg = self.adb.get_foreground_package()
+            if fg and fg != self.config.app_package and fg != "com.google.android.gms":
+                self._record(result, "LAUNCHING", f"Bringing Free Fire to front (was {fg})...")
+                self.adb.launch_app(self.config.app_package)
                 self._sleep(4.0)
+                continue
+
+            if fg == self.config.app_package and self.adb.get_app_window_mode(self.config.app_package) == "freeform":
+                if self._ensure_fullscreen(result):
+                    continue
+                self._sleep(1.5)
                 continue
 
             _, state, match = self._capture_state()
