@@ -1,0 +1,20 @@
+{
+  "accounts": [
+    {
+      "id": "account_1",
+      "label": "Account 1",
+      "provider": "google",
+      "email": "test_account_1@example.com",
+      "nickname": "PlayerOne",
+      "uid": ""
+    },
+    {
+      "id": "account_2",
+      "label": "Account 2",
+      "provider": "google",
+      "email": "test_account_2@example.com",
+      "nickname": "PlayerTwo",
+      "uid": ""
+    }
+  ]
+}

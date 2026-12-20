@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Firearena Account Switcher</title>
+  <style>
+    :root {
+      --bg: #0e1117;
+      --card: #161b22;
+      --border: #2a313c;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #f59e0b;
+      --accent-hover: #d97706;
+      --ok: #22c55e;
+      --warn: #eab308;
+      --err: #ef4444;
+      --info: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .container {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 28px 20px 48px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 1.55rem;
+      letter-spacing: -0.01em;
+    }
+    .subtitle {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+    .meta-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      font-size: 0.78rem;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .rule-banner {
+      background: rgba(245, 158, 11, 0.10);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 0.9rem;
+      margin-bottom: 20px;
+    }
+    .rule-banner strong { color: var(--accent); }
+    .accounts-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .acc-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .acc-name {
+      font-size: 1.08rem;
+      font-weight: 600;
+    }
+    .badge {
+      font-size: 0.72rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .badge.ready {
+      color: var(--ok);
+      border-color: rgba(34, 197, 94, 0.4);
+      background: rgba(34, 197, 94, 0.08);
+    }
+    .badge.pending {
+      color: var(--warn);
+      border-color: rgba(234, 179, 8, 0.4);
+      background: rgba(234, 179, 8, 0.08);
+    }
+    .acc-email {
+      color: var(--muted);
+      font-size: 0.85rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      margin-bottom: 14px;
+    }
+    button.switch-btn {
+      width: 100%;
+      border: none;
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-size: 0.94rem;
+      font-weight: 600;
+      cursor: pointer;
+      background: var(--accent);
+      color: #111827;
+      transition: background 0.15s ease, opacity 0.15s ease;
+    }
+    button.switch-btn:hover:not(:disabled) { background: var(--accent-hover); }
+    button.switch-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .status-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .status-phase {
+      font-weight: 700;
+      font-size: 0.86rem;
+      letter-spacing: 0.04em;
+      padding: 4px 10px;
+      border-radius: 6px;
+      background: #21262d;
+      color: var(--info);
+    }
+    .status-phase.SUCCESS { background: rgba(34, 197, 94, 0.15); color: var(--ok); }
+    .status-phase.FAILED, .status-phase.ERROR { background: rgba(239, 68, 68, 0.15); color: var(--err); }
+    .status-phase.NEEDS_HUMAN_ACTION, .status-phase.BUSY { background: rgba(234, 179, 8, 0.15); color: var(--warn); }
+    .status-msg {
+      color: var(--text);
+      font-size: 0.92rem;
+    }
+    .log-box {
+      background: #0a0d12;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      height: 220px;
+      overflow-y: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.8rem;
+    }
+    .log-line { margin-bottom: 4px; color: #c9d1d9; }
+    .log-time { color: var(--muted); margin-right: 8px; }
+    .log-phase { color: var(--accent); margin-right: 8px; font-weight: 600; }
+    .json-section { margin-top: 16px; }
+    .json-section h3 {
+      margin: 0 0 8px;
+      font-size: 0.9rem;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    pre {
+      margin: 0;
+      background: #0a0d12;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      overflow-x: auto;
+      font-size: 0.78rem;
+      color: #a5d6ff;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Firearena Account Switcher</h1>
+        <p class="subtitle">Manual BlueStacks ADB controller for Free Fire accounts</p>
+      </div>
+      <div class="meta-pills">
+        <span class="pill">ADB {{ adb_serial }}</span>
+        <span class="pill">{{ app_package }}</span>
+        <span class="pill">{{ resolution }}</span>
+      </div>
+    </header>
+
+    <div class="rule-banner">
+      <strong>Clean-State Rule:</strong> Every button click <strong>always logs out first</strong>
+      (even if the same account is already logged in), verifies the <code>LOGIN</code> screen,
+      then signs in via Google and verifies the Lobby.
+    </div>
+
+    <div class="accounts-grid" id="accounts-grid">
+      {% for acc in accounts %}
+      <div class="card">
+        <div class="acc-header">
+          <span class="acc-name">{{ acc.label }}</span>
+          {% if acc.has_marker %}
+            <span class="badge ready">Marker Ready</span>
+          {% else %}
+            <span class="badge pending">Marker Pending</span>
+          {% endif %}
+        </div>
+        <div class="acc-email">{{ acc.masked_email }} · {{ acc.provider }}</div>
+        <button class="switch-btn" data-account-id="{{ acc.id }}" onclick="triggerSwitch('{{ acc.id }}')">
+          Switch / Login
+        </button>
+      </div>
+      {% endfor %}
+    </div>
+
+    <div class="card">
+      <div class="status-bar">
+        <span class="status-phase" id="status-phase">IDLE</span>
+        <span class="status-msg" id="status-msg">Ready. Select an account to start a clean switch.</span>
+      </div>
+
+      <div class="log-box" id="log-box">
+        <div class="log-line"><span class="log-time">--:--:--</span>Waiting for manual trigger…</div>
+      </div>
+
+      <div class="json-section" id="json-section" style="display: none;">
+        <h3>Last Result (JSON)</h3>
+        <pre id="json-output"></pre>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function escapeHtml(value) {
+      return String(value)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }
+
+    function setButtonsDisabled(disabled, activeId) {
+      document.querySelectorAll("button.switch-btn").forEach((btn) => {
+        btn.disabled = disabled;
+        if (disabled && btn.dataset.accountId === activeId) {
+          btn.textContent = "Switching…";
+        } else {
+          btn.textContent = "Switch / Login";
+        }
+      });
+    }
+
+    async function triggerSwitch(accountId) {
+      setButtonsDisabled(true, accountId);
+      try {
+        const res = await fetch(`/api/switch/${encodeURIComponent(accountId)}`, {
+          method: "POST"
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          alert(data.error || "Could not start switch.");
+          setButtonsDisabled(false, null);
+        } else {
+          pollStatus();
+        }
+      } catch (err) {
+        alert("Failed to reach local server: " + err);
+        setButtonsDisabled(false, null);
+      }
+    }
+
+    async function pollStatus() {
+      try {
+        const res = await fetch("/api/status");
+        const data = await res.json();
+
+        const phaseEl = document.getElementById("status-phase");
+        phaseEl.textContent = data.phase || "IDLE";
+        phaseEl.className = "status-phase " + (data.phase || "IDLE");
+        document.getElementById("status-msg").textContent = data.message || "";
+
+        setButtonsDisabled(Boolean(data.running), data.current_account_id);
+
+        const logBox = document.getElementById("log-box");
+        if (data.logs && data.logs.length > 0) {
+          logBox.innerHTML = data.logs
+            .map(
+              (entry) =>
+                `<div class="log-line"><span class="log-time">${escapeHtml(entry.time)}</span>` +
+                `<span class="log-phase">[${escapeHtml(entry.phase)}]</span>` +
+                `${escapeHtml(entry.message)}</div>`
+            )
+            .join("");
+          logBox.scrollTop = logBox.scrollHeight;
+        }
+
+        const jsonSection = document.getElementById("json-section");
+        if (data.last_result) {
+          jsonSection.style.display = "block";
+          document.getElementById("json-output").textContent = JSON.stringify(
+            data.last_result,
+            null,
+            2
+          );
+        }
+      } catch (_err) {
+        // Ignore transient poll errors while server restarts
+      }
+    }
+
+    pollStatus();
+    setInterval(pollStatus, 1000);
+  </script>
+</body>
+</html>
