@@ -158,18 +158,27 @@ class ScreenDetector:
                 ["login/prelobby_logout_btn.png", "login/tap_to_begin.png"],
                 0.78,
             ),
-            (ScreenState.LOBBY, ["lobby/settings_icon.png"], 0.80),
         ]
         for state, paths, threshold in checks:
             found = self.match_any(screen, paths, threshold=threshold)
             if found is not None:
                 return (state, found)
 
-        # Check any saved popup close buttons (e.g. X icons, Close/OK buttons)
+        # Check popup close/confirm buttons BEFORE LOBBY so semi-transparent
+        # overlays (e.g. "LV. 2 REACHED", "YOU'VE UNLOCKED") are never mistaken
+        # for a clean clickable Lobby.
         popup_templates = self.list_templates("popups")
         if popup_templates:
             found = self.match_any(screen, popup_templates, threshold=0.80)
             if found is not None:
                 return (ScreenState.POPUP, found)
+
+        lobby_match = self.match_any(screen, ["lobby/settings_icon.png"], threshold=0.80)
+        if lobby_match is not None:
+            x, y, w, h = lobby_match.box
+            patch = screen[y : y + h, x : x + w]
+            # Behind a dark translucent popup or tooltip, the gear icon drops below ~80 max brightness.
+            if patch.size > 0 and int(patch.max()) >= 120:
+                return (ScreenState.LOBBY, lobby_match)
 
         return (ScreenState.UNKNOWN, None)

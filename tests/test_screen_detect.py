@@ -51,6 +51,18 @@ def test_template_priority_prefers_settings_over_popup(tmp_path: Path) -> None:
     assert match.center == (150, 655)
 
 
+def test_dimmed_lobby_behind_popup_is_not_mistaken_for_lobby(tmp_path: Path) -> None:
+    """Behind a dark translucent popup, TM_CCOEFF_NORMED can still score high on the
+    dimmed gear icon; brightness guard must reject it."""
+    gear = _write_colored_template(tmp_path / "lobby" / "settings_icon.png", (180, 180, 180), size=(36, 36))
+    screen = np.zeros((720, 1280, 3), dtype=np.uint8)
+    # Dimmed to ~25% brightness (simulates dark translucent popup overlay)
+    screen[12:48, 1190:1226] = (gear * 0.25).astype(np.uint8)
+    det = ScreenDetector(tmp_path)
+    state, _ = det.detect_state(screen, foreground_package="com.garena.game.ffi")
+    assert state == ScreenState.UNKNOWN
+
+
 def test_unknown_on_blank_screen(tmp_path: Path) -> None:
     _write_colored_template(tmp_path / "login" / "more_btn.png", (180, 180, 180))
     det = ScreenDetector(tmp_path)
@@ -81,6 +93,9 @@ def test_real_templates_directory_loads() -> None:
         "onboarding/tutorial_tap_to_close.png",
         "onboarding/tutorial_exit_btn.png",
         "onboarding/tutorial_quit_btn.png",
+        "onboarding/tutorial_continue_btn.png",
+        "onboarding/tutorial_lobby_btn.png",
+        "onboarding/tap_to_continue.png",
     ):
         assert det.load_template(rel) is not None, f"Missing template: {rel}"
 

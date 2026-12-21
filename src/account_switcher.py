@@ -690,6 +690,47 @@ class AccountSwitcher:
             self._sleep(2.0)
             return "acted"
 
+        # 7. Tutorial match results screens (e.g. if eliminated or game resumed) -> CONTINUE / LOBBY.
+        tut_continue = self.detector.match(
+            screen, "onboarding/tutorial_continue_btn.png", threshold=0.80
+        )
+        if tut_continue is not None:
+            self._record(
+                result,
+                "ONBOARDING_CONTINUE",
+                f"Tapping tutorial results CONTINUE at {tut_continue.center}.",
+            )
+            self.adb.visible_tap(*tut_continue.center, hold_ms=200)
+            self._sleep(4.0)
+            return "acted"
+
+        tut_lobby = self.detector.match(
+            screen, "onboarding/tutorial_lobby_btn.png", threshold=0.80
+        )
+        if tut_lobby is not None:
+            self._record(
+                result,
+                "ONBOARDING_LOBBY",
+                f"Tapping tutorial results LOBBY at {tut_lobby.center}.",
+            )
+            self.adb.visible_tap(*tut_lobby.center, hold_ms=200)
+            self._sleep(4.0)
+            return "acted"
+
+        # 8. Post-match reward / missions screen -> "Tap to Continue".
+        tap_continue = self.detector.match(
+            screen, "onboarding/tap_to_continue.png", threshold=0.80
+        )
+        if tap_continue is not None:
+            self._record(
+                result,
+                "ONBOARDING_CONTINUE",
+                f"Tapping 'Tap to Continue' at {tap_continue.center}.",
+            )
+            self.adb.visible_tap(*tap_continue.center, hold_ms=200)
+            self._sleep(3.0)
+            return "acted"
+
         return None
 
     def _enter_lobby_after_google(
@@ -714,6 +755,12 @@ class AccountSwitcher:
             if not self.adb.is_app_running(self.config.app_package):
                 self.adb.launch_app(self.config.app_package)
                 self._sleep(4.0)
+                continue
+            fg = self.adb.get_foreground_package()
+            if fg == self.config.app_package and self.adb.get_app_window_mode(self.config.app_package) == "freeform":
+                if self._ensure_fullscreen(result):
+                    continue
+                self._sleep(1.5)
                 continue
             screen, state, match = self._capture_state()
             if state == ScreenState.TAP_TO_BEGIN:
