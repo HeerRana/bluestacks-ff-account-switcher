@@ -7,7 +7,7 @@ Run with:
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
-**Result:** `30 passed`
+**Result:** `31 passed`
 
 | Area | Test Case | Status |
 | --- | --- | --- |
@@ -31,6 +31,7 @@ Run with:
 | Fresh Login & 2FA | Auto-save newly logged-in account avoids duplicates and stores zero passwords | PASSED |
 | Fresh Login & 2FA | Interactive switch pauses cleanly on unknown screens and auto-resumes | PASSED |
 | Fresh Login & 2FA | Scrolling lookup finds Google accounts below Android 16 `Preferred service` | PASSED |
+| Onboarding | Auto-clicks random nickname dice + `LET'S GO!`, `Inexperienced`, `START`, pauses at Age Verification, then closes tutorial banner, exits, and taps `QUIT` to reach Lobby | PASSED |
 | Fresh Login & 2FA | `POST /api/login` validation (`400`), password redaction, `/api/continue`, `/api/cancel` | PASSED |
 | State Machine | Repeated logout failure → stops after `MAX_RETRIES` → `FAILED` | PASSED |
 | State Machine | Missing Google account → pauses with `NEEDS_HUMAN_ACTION` | PASSED |

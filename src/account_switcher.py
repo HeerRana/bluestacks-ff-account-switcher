@@ -586,6 +586,112 @@ class AccountSwitcher:
 
         raise _HumanActionRequired("Timed out waiting for Google Sign-In / 2FA completion.")
 
+    def _handle_onboarding_step(
+        self, result: SwitchResult, screen: np.ndarray
+    ) -> Optional[str]:
+        """Handle brand-new Free Fire India onboarding screens cleanly.
+
+        Returns:
+            'acted' -> tapped an onboarding button (caller should re-poll)
+            'wait_age' -> age verification shown (must pause for human!)
+            None -> not a recognized onboarding screen
+        """
+        # 1. Age verification MUST stay human-in-the-loop (never auto-declared).
+        if self.detector.match(screen, "onboarding/age_verification_header.png", threshold=0.80):
+            return "wait_age"
+
+        # 2. Nickname screen: pick a random nickname via dice icon (or suggested pill if taken), then LET'S GO!
+        lets_go = self.detector.match(screen, "onboarding/lets_go_btn.png", threshold=0.80)
+        if lets_go is not None:
+            taken = self.detector.match(screen, "onboarding/nickname_taken_marker.png", threshold=0.80)
+            if taken is not None:
+                roi = screen[355:395, 900:1080]
+                yellow = (roi[:, :, 2] > 200) & (roi[:, :, 1] > 180) & (roi[:, :, 0] < 100)
+                ys, xs = np.where(yellow)
+                if len(xs) > 0:
+                    sx, sy = 900 + int(xs.mean()), 355 + int(ys.mean())
+                    self._record(
+                        result,
+                        "ONBOARDING_NICKNAME",
+                        f"Nickname taken; selecting suggested unique nickname at ({sx}, {sy}).",
+                    )
+                    self.adb.visible_tap(sx, sy, hold_ms=200)
+                    self._sleep(1.2)
+            else:
+                dice = self.detector.match(screen, "onboarding/nickname_dice_btn.png", threshold=0.80)
+                if dice is not None:
+                    self._record(
+                        result,
+                        "ONBOARDING_NICKNAME",
+                        f"Tapping random nickname dice icon at {dice.center}.",
+                    )
+                    self.adb.visible_tap(*dice.center, hold_ms=200)
+                    self._sleep(1.2)
+            self._record(
+                result,
+                "ONBOARDING_NICKNAME",
+                f"Tapping LET'S GO! at {lets_go.center}.",
+            )
+            self.adb.visible_tap(*lets_go.center, hold_ms=200)
+            self._sleep(3.5)
+            return "acted"
+
+        # 3. Experience choice: if START is already visible, tap START; else select Inexperienced card.
+        start_btn = self.detector.match(screen, "onboarding/start_btn.png", threshold=0.80)
+        if start_btn is not None:
+            self._record(result, "ONBOARDING_START", f"Tapping START at {start_btn.center}.")
+            self.adb.visible_tap(*start_btn.center, hold_ms=200)
+            self._sleep(5.0)
+            return "acted"
+
+        inexp = self.detector.match(
+            screen, "onboarding/experience_inexperienced_label.png", threshold=0.80
+        )
+        if inexp is not None:
+            card_center = (inexp.center[0], max(100, inexp.center[1] - 120))
+            self._record(
+                result,
+                "ONBOARDING_EXPERIENCE",
+                f"Selecting 'Inexperienced' card at {card_center}.",
+            )
+            self.adb.visible_tap(*card_center, hold_ms=200)
+            self._sleep(1.5)
+            return "acted"
+
+        # 4. Tutorial HINT dialog -> tap yellow QUIT to exit straight to Lobby.
+        quit_btn = self.detector.match(screen, "onboarding/tutorial_quit_btn.png", threshold=0.80)
+        if quit_btn is not None:
+            self._record(result, "ONBOARDING_QUIT_TUTORIAL", f"Tapping QUIT at {quit_btn.center}.")
+            self.adb.visible_tap(*quit_btn.center, hold_ms=200)
+            self._sleep(5.0)
+            return "acted"
+
+        # 5. Tutorial INFORMATION overlay -> tap "Tap to close".
+        tap_close = self.detector.match(screen, "onboarding/tutorial_tap_to_close.png", threshold=0.80)
+        if tap_close is not None:
+            self._record(
+                result,
+                "ONBOARDING_CLOSE_BANNER",
+                f"Closing tutorial INFORMATION overlay at {tap_close.center}.",
+            )
+            self.adb.visible_tap(*tap_close.center, hold_ms=200)
+            self._sleep(1.5)
+            return "acted"
+
+        # 6. Tutorial match exit door icon -> opens HINT QUIT dialog.
+        tut_exit = self.detector.match(screen, "onboarding/tutorial_exit_btn.png", threshold=0.80)
+        if tut_exit is not None:
+            self._record(
+                result,
+                "ONBOARDING_EXIT_TUTORIAL",
+                f"Tapping tutorial exit icon at {tut_exit.center}.",
+            )
+            self.adb.visible_tap(*tut_exit.center, hold_ms=200)
+            self._sleep(2.0)
+            return "acted"
+
+        return None
+
     def _enter_lobby_after_google(
         self,
         result: SwitchResult,
@@ -674,6 +780,28 @@ class AccountSwitcher:
                 else:
                     result.verified_account = False
                 return True
+
+            # Handle brand-new Free Fire India onboarding screens automatically
+            # (pausing only at age verification!).
+            ob_action = self._handle_onboarding_step(result, screen)
+            if ob_action == "acted":
+                unknown_streak = 0
+                waiting_for_setup = False
+                continue
+            if ob_action == "wait_age":
+                unknown_streak = 0
+                if not waiting_for_setup:
+                    waiting_for_setup = True
+                    self._record(
+                        result,
+                        "WAITING_FOR_2FA",
+                        "Free Fire age verification is on screen. Please select your age "
+                        "directly in BlueStacks — automation will continue automatically.",
+                        level=logging.WARNING,
+                    )
+                self._sleep(2.0)
+                continue
+
             unknown_streak += 1
             if unknown_streak >= 6 and not waiting_for_setup:
                 waiting_for_setup = True

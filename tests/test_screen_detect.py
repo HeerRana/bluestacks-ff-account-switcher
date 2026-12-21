@@ -72,6 +72,15 @@ def test_real_templates_directory_loads() -> None:
         "settings/logout_confirm_ok.png",
         "system/maximize_btn.png",
         "system/fullscreen_option.png",
+        "onboarding/lets_go_btn.png",
+        "onboarding/nickname_dice_btn.png",
+        "onboarding/nickname_taken_marker.png",
+        "onboarding/experience_inexperienced_label.png",
+        "onboarding/start_btn.png",
+        "onboarding/age_verification_header.png",
+        "onboarding/tutorial_tap_to_close.png",
+        "onboarding/tutorial_exit_btn.png",
+        "onboarding/tutorial_quit_btn.png",
     ):
         assert det.load_template(rel) is not None, f"Missing template: {rel}"
 

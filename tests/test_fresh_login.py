@@ -127,6 +127,8 @@ class _FreshFakeDetector:
         )
 
     def match(self, screen: np.ndarray, relative_path: str, threshold=None, roi=None):
+        if relative_path.startswith("onboarding/"):
+            return None
         return MatchResult(name=relative_path, score=0.99, center=(600, 500), box=(580, 480, 40, 40))
 
 
@@ -369,3 +371,68 @@ def test_find_email_with_scroll_handles_android16_settings() -> None:
     pos = client._find_email_with_scroll(max_scrolls=3)
     assert pos == (445, 390)
     assert len(swipes) == 1
+
+
+def test_onboarding_automates_all_except_age_verification(tmp_path: Path) -> None:
+    """Verify onboarding clicks dice+LET'S GO, Inexperienced, START, pauses at age,
+    then closes tutorial banner, exits, and taps QUIT."""
+
+    class _OnboardingDetector(_FreshFakeDetector):
+        def __init__(self, adb: _FreshFakeAdb) -> None:
+            super().__init__(adb)
+            self.step = 0
+
+        def match(self, screen: np.ndarray, relative_path: str, threshold=None, roi=None):
+            mapping = {
+                0: {"onboarding/lets_go_btn.png": (849, 555), "onboarding/nickname_dice_btn.png": (1038, 316)},
+                1: {"onboarding/experience_inexperienced_label.png": (250, 519)},
+                2: {"onboarding/start_btn.png": (638, 641)},
+                3: {"onboarding/age_verification_header.png": (442, 163)},
+                4: {"onboarding/tutorial_tap_to_close.png": (640, 585)},
+                5: {"onboarding/tutorial_exit_btn.png": (932, 94)},
+                6: {"onboarding/tutorial_quit_btn.png": (1124, 450)},
+            }
+            pos = mapping.get(self.step, {}).get(relative_path)
+            if pos is None:
+                return None
+            return MatchResult(name=relative_path, score=0.99, center=pos, box=(pos[0]-10, pos[1]-10, 20, 20))
+
+    adb = _FreshFakeAdb([("com.garena.game.ffi", ScreenState.UNKNOWN, "<hierarchy/>")])
+    cfg = _make_config(tmp_path)
+    det = _OnboardingDetector(adb)
+    switcher = AccountSwitcher(
+        config=cfg,
+        adb=adb,
+        detector=det,
+        logger=setup_logger(cfg.logs_dir, name="test_onboarding"),
+        sleep_fn=lambda _: None,
+    )
+    res = SwitchResult(status=SwitchStatus.FAILED, account_id="dynamic", account_label="new")
+    screen = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+    det.step = 0
+    assert switcher._handle_onboarding_step(res, screen) == "acted"
+    assert (1038, 316) in adb.taps and (849, 555) in adb.taps
+
+    det.step = 1
+    assert switcher._handle_onboarding_step(res, screen) == "acted"
+    assert (250, 399) in adb.taps
+
+    det.step = 2
+    assert switcher._handle_onboarding_step(res, screen) == "acted"
+    assert (638, 641) in adb.taps
+
+    det.step = 3
+    assert switcher._handle_onboarding_step(res, screen) == "wait_age"
+
+    det.step = 4
+    assert switcher._handle_onboarding_step(res, screen) == "acted"
+    assert (640, 585) in adb.taps
+
+    det.step = 5
+    assert switcher._handle_onboarding_step(res, screen) == "acted"
+    assert (932, 94) in adb.taps
+
+    det.step = 6
+    assert switcher._handle_onboarding_step(res, screen) == "acted"
+    assert (1124, 450) in adb.taps

@@ -15,7 +15,8 @@ Built with **Python 3.11**, **ADB**, **OpenCV** template matching, **native Andr
 - **Two ways to log in (one UI):**
   1. **Saved account buttons** — one-click switching between accounts signed into BlueStacks, with local Settings nickname marker verification (`score >= 0.85`).
   2. **Fresh Google Login (Website / 2FA flow)** — dynamic email input (also exposed as `POST /api/login` for external website/backend integration), optional password held **strictly in RAM** (never saved, logged, or screenshotted), optional toggle to remove existing Google accounts from BlueStacks first (with Android 16 Settings scrolling), **auto-save** newly added accounts to local `config/accounts.json`, and **auto-refresh** account cards in the UI.
-- **Human-in-the-loop pause (`WAITING_FOR_2FA`):** Never tries to bypass 2FA, OTP, or CAPTCHA. Pauses cleanly on 2FA, password prompts, brand-new account nickname/tutorial setup, or unrecognized screens (in interactive Web UI mode) with **auto-resume** plus **Continue / Cancel** buttons.
+- **Human-in-the-loop pause (`WAITING_FOR_2FA`):** Never tries to bypass 2FA, OTP, or CAPTCHA. Pauses cleanly on 2FA, password prompts, age verification, or unrecognized screens (in interactive Web UI mode) with **auto-resume** plus **Continue / Cancel** buttons.
+- **Brand-new Free Fire account onboarding:** Automatically handles first-time screens captured from live Free Fire India (random nickname dice / suggested unique name → `LET'S GO!` → `Inexperienced` → `START` → closes tutorial banner → exits tutorial → `QUIT` straight to Lobby), while pausing cleanly for the user at **Two-Step Age Verification**.
 - **Visible taps:** Uses stationary short presses (`visible_tap`) paired with Android's `show_touches=1` so the tap dot and Google picker highlight ripple are clearly visible.
 - **Privacy & safety:** Zero passwords stored anywhere, emails masked distinctly (`pl***57@example.com` / `pl***96@example.com`), file lock (`logs/switcher.lock`) + HTTP `409` prevent concurrent switches, and uses `am force-stop` instead of `pm clear` so downloaded Free Fire maps stay intact.
 - **No game code modification:** Controls BlueStacks purely from the outside through standard ADB commands.
@@ -32,8 +33,8 @@ cd bluestacks-ff-account-switcher
 py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
-# Runs 30 unit tests covering switching, same-account logout, auto-fullscreen,
-# Fresh Login, 2FA pause/resume/cancel, Android 16 Settings scrolling, and API guards
+# Runs 31 unit tests covering switching, same-account logout, auto-fullscreen,
+# Fresh Login, 2FA pause/resume/cancel, Android 16 Settings scrolling, onboarding, and API guards
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
